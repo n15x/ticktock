@@ -108,6 +108,26 @@ contract VolatilityOracle is BaseHook {
         hookDelta = 0;
     }
 
+    /// @notice Returns the arithmetic mean tick and largest observed movement over a trailing time window.
+    /// @param poolId The pool to query.
+    /// @param secondsAgo The nonzero window length in seconds, ending at the current timestamp.
+    /// @return arithmeticMeanTick The time-weighted arithmetic mean tick for the requested window.
+    /// @return maxAbsoluteTickDelta The largest absolute change between consecutive observations in the window.
+    /// @dev A boundary between observations is interpolated with the tick active during that interval.
+    function consult(PoolId poolId, uint32 secondsAgo)
+        external
+        view
+        returns (int24 arithmeticMeanTick, uint24 maxAbsoluteTickDelta)
+    {
+        if (secondsAgo == 0) revert TickRing.ZeroWindow();
+        if (_rings[poolId].count == 0) revert TickRing.UninitializedPool();
+
+        uint32 currentTimestamp = _blockTimestamp();
+        if (secondsAgo > currentTimestamp) revert TickRing.InsufficientHistory();
+        uint32 targetTimestamp = currentTimestamp - secondsAgo;
+        return TickRing.consult(_rings[poolId], targetTimestamp, currentTimestamp, secondsAgo);
+    }
+
     /// @notice Returns one observation from a pool's fixed ring.
     /// @param poolId The pool to query.
     /// @param index The physical ring index, from zero through 15.

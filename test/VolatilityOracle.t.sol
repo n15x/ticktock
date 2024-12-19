@@ -84,4 +84,112 @@ contract VolatilityOracleTest is Deployers {
         assertEq(storedCumulative, 0);
     }
 
+    function testConsultRejectsZeroWindowAndUninitializedPool() public {
+        vm.expectRevert(TickRing.ZeroWindow.selector);
+        hook.consult(poolId, 0);
+
+        PoolKey memory otherKey = key;
+        otherKey.fee = 100;
+        PoolId otherId = otherKey.toId();
+        vm.expectRevert(TickRing.UninitializedPool.selector);
+        hook.consult(otherId, 1);
+        vm.expectRevert(TickRing.UninitializedPool.selector);
+        hook.getLatestObservation(otherId);
+    }
+
+    function testConsultRevertsWithoutEnoughHistory() public {
+        vm.warp(initialTimestamp + 100);
+        vm.expectRevert(TickRing.InsufficientHistory.selector);
+        hook.consult(poolId, 101);
+
+        (int24 meanTick, uint24 maxDelta) = hook.consult(poolId, 100);
+        assertEq(meanTick, initialTick);
+        assertEq(maxDelta, 0);
+    }
+
+    function testWriteHooksRejectDirectCallers() public {
+        vm.expectRevert(SafeCallback.NotPoolManager.selector);
+        hook.afterInitialize(address(this), key, SQRT_PRICE_1_1, initialTick);
+
+        IPoolManager.SwapParams memory params =
+            IPoolManager.SwapParams({zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: MIN_PRICE_LIMIT});
+        vm.expectRevert(SafeCallback.NotPoolManager.selector);
+        hook.afterSwap(address(this), key, params, BalanceDelta.wrap(0), ZERO_BYTES);
+    }
+
+    function testWriteHooksRejectInvalidPoolKeys() public {
+        PoolKey memory invalidKey = key;
+        invalidKey.hooks = IHooks(address(0x1234));
+        IPoolManager.SwapParams memory params =
+            IPoolManager.SwapParams({zeroForOne: true, amountSpecified: -1, sqrtPriceLimitX96: MIN_PRICE_LIMIT});
+
+        vm.startPrank(address(manager));
+        vm.expectRevert(BaseHook.InvalidPool.selector);
+        hook.afterInitialize(address(this), invalidKey, SQRT_PRICE_1_1, initialTick);
+        vm.expectRevert(BaseHook.InvalidPool.selector);
+        hook.afterSwap(address(this), invalidKey, params, BalanceDelta.wrap(0), ZERO_BYTES);
+        vm.stopPrank();
+    }
+
+    function testRealSwapWritesCumulativeObservationAndEvent() public {
+        vm.warp(initialTimestamp + 60);
+        vm.recordLogs();
+        _swap(true, -1e15);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(hook.getObservationCount(poolId), 2);
+        (uint16 index, uint32 timestamp, int24 tick, int56 tickCumulative) = hook.getLatestObservation(poolId);
+        (, int24 currentTick,,) = manager.getSlot0(poolId);
+        assertEq(index, 1);
+        assertEq(timestamp, initialTimestamp + 60);
+        assertEq(tick, currentTick);
+        assertEq(tickCumulative, int56(initialTick) * 60);
+
+        bool eventFound;
+        for (uint256 i; i < logs.length; i++) {
+            if (
+                logs[i].emitter == address(hook)
+                    && logs[i].topics[0] == keccak256("ObservationUpdated(bytes32,uint16,uint32,int24,int56,bool)")
+            ) {
+                eventFound = true;
+                assertEq(logs[i].topics[1], PoolId.unwrap(poolId));
+                assertEq(logs[i].topics[2], bytes32(uint256(1)));
+                (uint32 eventTimestamp, int24 eventTick, int56 eventCumulative, bool coalesced) =
+                    abi.decode(logs[i].data, (uint32, int24, int56, bool));
+                assertEq(eventTimestamp, timestamp);
+                assertEq(eventTick, currentTick);
+                assertEq(eventCumulative, tickCumulative);
+                assertFalse(coalesced);
+            }
+        }
+        assertTrue(eventFound);
+    }
+
+    function testSameBlockSwapsCoalesceAndNextWriteUsesReplacementTick() public {
+        vm.warp(initialTimestamp + 100);
+        _swap(true, -1e15);
+        (,, int24 firstTick, int56 firstCumulative) = hook.getLatestObservation(poolId);
+
+        _swap(false, -2e15);
+        assertEq(hook.getObservationCount(poolId), 2);
+        (uint16 index, uint32 timestamp, int24 replacementTick, int56 replacementCumulative) =
+            hook.getLatestObservation(poolId);
+        (, int24 currentTick,,) = manager.getSlot0(poolId);
+        assertEq(index, 1);
+        assertEq(timestamp, initialTimestamp + 100);
+        assertEq(replacementTick, currentTick);
+        assertNotEq(replacementTick, firstTick);
+        assertEq(replacementCumulative, firstCumulative);
+
+        vm.warp(initialTimestamp + 200);
+        _swap(true, -1e15);
+        assertEq(hook.getObservationCount(poolId), 3);
+        (uint16 nextIndex,,, int56 nextCumulative) = hook.getLatestObservation(poolId);
+        assertEq(nextIndex, 2);
+        assertEq(nextCumulative, replacementCumulative + int56(replacementTick) * 100);
+    }
+    function _swap(bool zeroForOne, int256 amountSpecified) internal {
+        swap(key, zeroForOne, amountSpecified, ZERO_BYTES);
+    }
+
 }

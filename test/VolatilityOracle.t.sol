@@ -188,8 +188,72 @@ contract VolatilityOracleTest is Deployers {
         assertEq(nextIndex, 2);
         assertEq(nextCumulative, replacementCumulative + int56(replacementTick) * 100);
     }
+
+    function testConsultInterpolatesTargetAndCalculatesTwap() public {
+        vm.warp(initialTimestamp + 100);
+        _swap(true, -1e15);
+        (,, int24 tickA, int56 cumulativeA) = hook.getLatestObservation(poolId);
+
+        vm.warp(initialTimestamp + 300);
+        _swap(true, -1e15);
+        (,, int24 tickB, int56 cumulativeB) = hook.getLatestObservation(poolId);
+
+        vm.warp(initialTimestamp + 500);
+        int256 currentCumulative = int256(cumulativeB) + int256(tickB) * 200;
+        uint24 expectedMax = _maxDelta(initialTick, tickA, tickB);
+
+        (int24 meanTick, uint24 maxDelta) = hook.consult(poolId, 450);
+        int256 targetCumulative = int256(initialTick) * 50;
+        assertEq(meanTick, int24((currentCumulative - targetCumulative) / 450));
+        assertEq(maxDelta, expectedMax);
+
+        (meanTick, maxDelta) = hook.consult(poolId, 400);
+        assertEq(meanTick, int24((currentCumulative - int256(cumulativeA)) / 400));
+        assertEq(maxDelta, expectedMax);
+
+        (meanTick, maxDelta) = hook.consult(poolId, 100);
+        assertEq(meanTick, tickB);
+        assertEq(maxDelta, 0);
+    }
+
+    function testConsultReturnsMaximumAbsoluteMovementInsideWindow() public {
+        vm.warp(initialTimestamp + 100);
+        _swap(true, -1e15);
+        (,, int24 tickA,) = hook.getLatestObservation(poolId);
+
+        vm.warp(initialTimestamp + 200);
+        _swap(true, -2e15);
+        (,, int24 tickB,) = hook.getLatestObservation(poolId);
+
+        vm.warp(initialTimestamp + 300);
+        _swap(false, -3e15);
+        (,, int24 tickC,) = hook.getLatestObservation(poolId);
+
+        vm.warp(initialTimestamp + 400);
+        (, uint24 maxDelta) = hook.consult(poolId, 300);
+        assertEq(maxDelta, _maxDelta(initialTick, tickA, tickB, tickC));
+
+        (, maxDelta) = hook.consult(poolId, 200);
+        assertEq(maxDelta, _maxDelta(tickA, tickB, tickC));
+    }
     function _swap(bool zeroForOne, int256 amountSpecified) internal {
         swap(key, zeroForOne, amountSpecified, ZERO_BYTES);
     }
 
+    function _maxDelta(int24 a, int24 b, int24 c) internal pure returns (uint24) {
+        return _max(_absDelta(a, b), _absDelta(b, c));
+    }
+
+    function _maxDelta(int24 a, int24 b, int24 c, int24 d) internal pure returns (uint24) {
+        return _max(_max(_absDelta(a, b), _absDelta(b, c)), _absDelta(c, d));
+    }
+
+    function _absDelta(int24 a, int24 b) internal pure returns (uint24) {
+        int32 delta = int32(b) - int32(a);
+        return uint24(uint32(delta < 0 ? -delta : delta));
+    }
+
+    function _max(uint24 a, uint24 b) internal pure returns (uint24) {
+        return a > b ? a : b;
+    }
 }

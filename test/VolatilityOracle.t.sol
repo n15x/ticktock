@@ -236,6 +236,42 @@ contract VolatilityOracleTest is Deployers {
         (, maxDelta) = hook.consult(poolId, 200);
         assertEq(maxDelta, _maxDelta(tickA, tickB, tickC));
     }
+
+    function testRingWrapsAndPreservesCumulativeChain() public {
+        for (uint256 i = 1; i <= 17; i++) {
+            vm.warp(initialTimestamp + i * 10);
+            _swap(i % 2 == 1, -1e14);
+
+            (uint16 latestIndex, uint32 latestTimestamp,,) = hook.getLatestObservation(poolId);
+            assertEq(latestIndex, uint16(i % 16));
+            assertEq(latestTimestamp, initialTimestamp + i * 10);
+            assertEq(hook.getObservationCount(poolId), i < 15 ? uint16(i + 1) : 16);
+        }
+
+        (uint32 timestamp0,,) = hook.getObservation(poolId, 0);
+        (uint32 timestamp1,,) = hook.getObservation(poolId, 1);
+        (uint32 timestamp2,,) = hook.getObservation(poolId, 2);
+        assertEq(timestamp0, initialTimestamp + 160);
+        assertEq(timestamp1, initialTimestamp + 170);
+        assertEq(timestamp2, initialTimestamp + 20);
+
+        (uint32 previousTimestamp, int24 previousTick, int56 previousCumulative) = hook.getObservation(poolId, 2);
+        for (uint16 offset = 1; offset < 16; offset++) {
+            uint16 index = (2 + offset) % 16;
+            (uint32 timestamp, int24 tick, int56 tickCumulative) = hook.getObservation(poolId, index);
+            assertGt(timestamp, previousTimestamp);
+            int56 expectedCumulative =
+                previousCumulative + int56(previousTick) * int56(uint56(timestamp - previousTimestamp));
+            assertEq(tickCumulative, expectedCumulative);
+            previousTimestamp = timestamp;
+            previousTick = tick;
+            previousCumulative = tickCumulative;
+        }
+
+        vm.warp(initialTimestamp + 180);
+        vm.expectRevert(TickRing.InsufficientHistory.selector);
+        hook.consult(poolId, uint32(block.timestamp - timestamp2 + 1));
+    }
     function _swap(bool zeroForOne, int256 amountSpecified) internal {
         swap(key, zeroForOne, amountSpecified, ZERO_BYTES);
     }

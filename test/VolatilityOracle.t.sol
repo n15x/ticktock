@@ -272,6 +272,12 @@ contract VolatilityOracleTest is Deployers {
         vm.expectRevert(TickRing.InsufficientHistory.selector);
         hook.consult(poolId, uint32(block.timestamp - timestamp2 + 1));
     }
+
+    function testObservationIndexMustBeInsideRing() public {
+        vm.expectRevert(abi.encodeWithSelector(VolatilityOracle.ObservationIndexOutOfBounds.selector, 16));
+        hook.getObservation(poolId, 16);
+    }
+
     function _swap(bool zeroForOne, int256 amountSpecified) internal {
         swap(key, zeroForOne, amountSpecified, ZERO_BYTES);
     }

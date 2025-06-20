@@ -12,3 +12,7 @@ and returns mean ticks plus the largest observed tick movement.
 ```sh
 forge test
 ```
+
+## warning
+
+experimental software. not audited. do not use in production without a review.
